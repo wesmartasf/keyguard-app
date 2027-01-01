@@ -60,7 +60,8 @@ jobs:
 
       - uses: ./.github/actions/setup_gradle
         with:
-          cache: disabled
+          cache: write
+          cache-group: apple
 
       - uses: ./.github/actions/setup_xcode
 
@@ -68,6 +69,18 @@ jobs:
         uses: ./.github/actions/setup_rust
         with:
           targets: "aarch64-apple-ios"
+
+      - name: "Cache Konan, Cargo & SwiftPM"
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.konan
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/Library/Caches/org.swift.swiftpm
+          key: apple-native-${{ hashFiles('gradle/libs.versions.toml', 'Cargo.lock') }}
+          restore-keys: |
+            apple-native-
 
       - name: "Configure release version & local signing"
         run: |
@@ -80,8 +93,9 @@ jobs:
       - name: "Build Release KeyguardShared XCFramework (arm64)"
         run: |
           ./gradlew --no-daemon \
-            "-Dorg.gradle.jvmargs=-Xmx12288m -XX:+UseG1GC -Dfile.encoding=UTF-8 -XX:+ExitOnOutOfMemoryError" \
+            "-Dorg.gradle.jvmargs=-Xmx9216m -XX:+UseG1GC -Dfile.encoding=UTF-8 -XX:+ExitOnOutOfMemoryError" \
             -Dorg.gradle.parallel=false \
+            -Dorg.gradle.configuration-cache=false \
             --max-workers=1 \
             -Pbuildkonfig.flavor=release \
             :appleApp:licenseeIosArm64 \
