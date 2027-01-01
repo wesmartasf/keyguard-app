@@ -24,7 +24,7 @@ permissions:
 jobs:
   build-ios-unsigned-ipa:
     runs-on: macos-26
-    timeout-minutes: 120
+    timeout-minutes: 300
     steps:
       - name: "Resolve upstream release info"
         id: resolve
@@ -93,7 +93,7 @@ jobs:
       - name: "Build Release KeyguardShared XCFramework (arm64)"
         run: |
           ./gradlew --no-daemon \
-            "-Dorg.gradle.jvmargs=-Xmx9216m -XX:+UseG1GC -Dfile.encoding=UTF-8 -XX:+ExitOnOutOfMemoryError" \
+            "-Dorg.gradle.jvmargs=-Xmx8192m -XX:+UseG1GC -Dfile.encoding=UTF-8 -XX:+ExitOnOutOfMemoryError" \
             -Dorg.gradle.parallel=false \
             -Dorg.gradle.configuration-cache=false \
             --max-workers=1 \
@@ -110,7 +110,6 @@ jobs:
         run: |
           printf '#!/bin/sh\necho "KeyguardShared.xcframework already built"\n' > xcode/scripts/build-shared-framework.sh
           chmod +x xcode/scripts/build-shared-framework.sh
-          python3 -c 'p="appleUi/Sources/KeyguardUI/Billing/StoreKitBillingBridge.swift"; s=open(p).read(); open(p,"w").write(s.replace("func installBillingBridge() {","func installBillingBridge() {\n    return",1))'
           xcodebuild \
             -project iosApp/iosApp.xcodeproj \
             -scheme Keyguard \
@@ -138,6 +137,26 @@ jobs:
           if [ "${{ inputs.strip_autofill }}" = "true" ]; then
             rm -rf build/Payload/Keyguard.app/PlugIns/KeyguardAutofill.appex
           fi
+
+          cat <<EOF > /tmp/keyguard.entitlements
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.security.application-groups</key>
+            <array>
+              <string>${{ inputs.app_group_id }}</string>
+            </array>
+            <key>com.apple.developer.authentication-services.autofill-credential-provider</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          if [ -d build/Payload/Keyguard.app/PlugIns/KeyguardAutofill.appex ]; then
+            codesign --force --sign - --entitlements /tmp/keyguard.entitlements build/Payload/Keyguard.app/PlugIns/KeyguardAutofill.appex
+          fi
+          codesign --force --sign - --entitlements /tmp/keyguard.entitlements build/Payload/Keyguard.app
 
           (cd build && zip -qry "${IPA_NAME}" Payload)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
