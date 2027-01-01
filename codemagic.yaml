@@ -1,0 +1,89 @@
+workflows:
+  build-ios-unsigned-ipa:
+    name: Build Latest Unsigned iOS IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest   # Change to `edge` if `latest` is older than Xcode 27
+      java: 21
+      vars:
+        # Leave blank to auto-build the latest release from AChep/keyguard-app
+        RELEASE_TAG: ""
+        # Set to "true" if your .mobileprovision lacks AutoFill entitlement
+        STRIP_AUTOFILL: "false"
+
+    scripts:
+      - name: Check environment & install tools
+        script: |
+          set -euo pipefail
+          xcodebuild -version
+          java -version
+          brew install xcodegen
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+
+      - name: Fetch latest upstream release & checkout
+        script: |
+          set -euo pipefail
+          if [ -z "${APP_GROUP_ID:-}" ]; then
+            echo "ERROR: Set APP_GROUP_ID in Codemagic Environment variables!" >&2
+            exit 1
+          fi
+
+          TAG="${RELEASE_TAG:-}"
+          if [ -z "$TAG" ]; then
+            TAG=$(curl -fsSL https://api.github.com/repos/AChep/keyguard-app/releases/latest \
+              | python3 -c "import json, sys; print(json.load(sys.stdin)['tag_name'])")
+          fi
+          echo "TAG=$TAG" > "$CM_BUILD_DIR/.build_meta"
+          echo "BUILD_NUM=${TAG#r}" >> "$CM_BUILD_DIR/.build_meta"
+
+          rm -rf "$CM_BUILD_DIR/upstream"
+          git clone --depth 1 --branch "$TAG" --recursive https://github.com/AChep/keyguard-app.git "$CM_BUILD_DIR/upstream"
+
+      - name: Setup Rust iOS target & release config
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          source "$CM_BUILD_DIR/.build_meta"
+          cd "$CM_BUILD_DIR/upstream"
+
+          rustup target add aarch64-apple-ios
+          python3 .github/setup_gradle_properties_release.py "$TAG"
+
+          cat <<EOF > xcode/Signing.local.xcconfig
+          KEYGUARD_DEVELOPMENT_TEAM =
+          KEYGUARD_APP_GROUP_ID = ${APP_GROUP_ID}
+          EOF
+
+      - name: Build Release KeyguardShared XCFramework (arm64)
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd "$CM_BUILD_DIR/upstream"
+
+          ./gradlew --no-daemon \
+            "-Dorg.gradle.jvmargs=-Xmx16384m -Dfile.encoding=UTF-8 -XX:+ExitOnOutOfMemoryError" \
+            --max-workers=1 \
+            -Pbuildkonfig.flavor=release \
+            :appleApp:licenseeIosArm64 \
+            :appleApp:assembleKeyguardSharedIosArm64ReleaseXCFramework
+
+      - name: Generate Xcode project & build unsigned arm64 Release IPA
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          source "$CM_BUILD_DIR/.build_meta"
+          cd "$CM_BUILD_DIR/upstream"
+
+          xcode/scripts/generate-projects.sh
+
+          xcodebuild \
+            -project iosApp/iosApp.xcodeproj \
+            -scheme Keyguard \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build/ios-unsigned \
