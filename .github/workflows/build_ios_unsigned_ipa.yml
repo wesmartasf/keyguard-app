@@ -1,0 +1,146 @@
+name: "Build & Publish Latest Unsigned iOS IPA"
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_group_id:
+        description: "App Group ID from your .mobileprovision (e.g. group.com.example.app)"
+        required: true
+        type: string
+      tag:
+        description: "Optional release tag (leave blank to auto-build the latest release)"
+        required: false
+        default: ""
+        type: string
+      strip_autofill:
+        description: "Remove KeyguardAutofill.appex (enable if your profile lacks AutoFill entitlement)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-unsigned-ipa:
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - name: "Resolve upstream release info"
+        id: resolve
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            API_URL="https://api.github.com/repos/AChep/keyguard-app/releases/latest"
+          else
+            API_URL="https://api.github.com/repos/AChep/keyguard-app/releases/tags/${TAG}"
+          fi
+          curl -fsSL "$API_URL" -o /tmp/upstream_release.json
+
+          TAG=$(python3 -c "import json; print(json.load(open('/tmp/upstream_release.json'))['tag_name'])")
+          RELEASE_NAME=$(python3 -c "import json; print(json.load(open('/tmp/upstream_release.json')).get('name') or '')")
+          RELEASE_URL=$(python3 -c "import json; print(json.load(open('/tmp/upstream_release.json')).get('html_url') or '')")
+          BUILD_NUM="${TAG#r}"
+
+          echo "Resolved: $RELEASE_NAME ($TAG)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
+          echo "release_name=$RELEASE_NAME" >> "$GITHUB_OUTPUT"
+          echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+
+      - name: "Checkout upstream AChep/keyguard-app at release tag"
+        uses: actions/checkout@v4
+        with:
+          repository: AChep/keyguard-app
+          ref: ${{ steps.resolve.outputs.tag }}
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup_gradle
+        with:
+          cache: disabled
+
+      - uses: ./.github/actions/setup_xcode
+
+      - name: "Setup Rust toolchain"
+        uses: ./.github/actions/setup_rust
+        with:
+          targets: "aarch64-apple-ios"
+
+      - name: "Configure release version & local signing"
+        run: |
+          python3 .github/setup_gradle_properties_release.py "${{ steps.resolve.outputs.tag }}"
+          cat <<EOF > xcode/Signing.local.xcconfig
+          KEYGUARD_DEVELOPMENT_TEAM =
+          KEYGUARD_APP_GROUP_ID = ${{ inputs.app_group_id }}
+          EOF
+
+      - name: "Build Release KeyguardShared XCFramework (arm64)"
+        run: |
+          ./gradlew --no-daemon \
+            "-Dorg.gradle.jvmargs=-Xmx16384m -Dfile.encoding=UTF-8 -XX:+ExitOnOutOfMemoryError" \
+            --max-workers=1 \
+            -Pbuildkonfig.flavor=release \
+            :appleApp:licenseeIosArm64 \
+            :appleApp:assembleKeyguardSharedIosArm64ReleaseXCFramework
+
+      - name: "Generate Xcode project & strings"
+        run: |
+          brew install xcodegen
+          xcode/scripts/generate-projects.sh
+
+      - name: "Build unsigned arm64 Release app"
+        run: |
+          xcodebuild \
+            -project iosApp/iosApp.xcodeproj \
+            -scheme Keyguard \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build/ios-unsigned \
+            CURRENT_PROJECT_VERSION="${{ steps.resolve.outputs.build_num }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: "Package unsigned IPA"
+        id: package
+        run: |
+          VERSION=$(sed -nE 's/.*appVersionName *= *"(.*)".*/\1/p' gradle/libs.versions.toml)
+          IPA_NAME="Keyguard-${VERSION}-ios.ipa"
+
+          rm -rf build/Payload "build/${IPA_NAME}"
+          mkdir -p build/Payload
+          cp -R build/ios-unsigned/Build/Products/Release-iphoneos/Keyguard.app build/Payload/
+
+          if [ "${{ inputs.strip_autofill }}" = "true" ]; then
+            rm -rf build/Payload/Keyguard.app/PlugIns/KeyguardAutofill.appex
+          fi
+
+          (cd build && zip -qry "${IPA_NAME}" Payload)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "ipa_path=build/${IPA_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: "Publish GitHub Release"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.resolve.outputs.tag }}"
+          TITLE="${{ steps.resolve.outputs.release_name }}"
+          if [ -z "$TITLE" ]; then
+            TITLE="Release v${{ steps.package.outputs.version }}-${{ steps.resolve.outputs.build_num }}"
+          fi
+          IPA="${{ steps.package.outputs.ipa_path }}"
+          UPSTREAM_URL="${{ steps.resolve.outputs.release_url }}"
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" "$IPA" \
+              --repo "${{ github.repository }}" \
+              --title "$TITLE" \
+              --latest \
+              --notes "Unsigned arm64 iOS build of [${TITLE}](${UPSTREAM_URL})."
+          fi
