@@ -87,6 +87,9 @@ workflows:
           cd "$CM_BUILD_DIR/upstream"
 
           xcode/scripts/generate-projects.sh
+          
+          printf '#!/bin/sh\necho "KeyguardShared.xcframework already built"\n' > xcode/scripts/build-shared-framework.sh
+          chmod +x xcode/scripts/build-shared-framework.sh
 
           xcodebuild \
             -project iosApp/iosApp.xcodeproj \
