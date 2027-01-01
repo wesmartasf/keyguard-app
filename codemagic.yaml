@@ -4,6 +4,8 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
+      groups:
+        - signing
       xcode: latest   # Change to `edge` if `latest` is older than Xcode 27
       java: 21
       vars:
