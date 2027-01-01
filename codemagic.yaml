@@ -102,3 +102,26 @@ workflows:
             -sdk iphoneos \
             -arch arm64 \
             -derivedDataPath build/ios-unsigned \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+          VERSION=$(sed -nE 's/.*appVersionName *= *"(.*)".*/\1/p' gradle/libs.versions.toml)
+          IPA_NAME="Keyguard-${VERSION}-ios.ipa"
+
+          rm -rf build/Payload "$CM_BUILD_DIR/output"
+          mkdir -p build/Payload "$CM_BUILD_DIR/output"
+          cp -R build/ios-unsigned/Build/Products/Release-iphoneos/Keyguard.app build/Payload/
+
+          if [ "${STRIP_AUTOFILL:-false}" = "true" ]; then
+            rm -rf build/Payload/Keyguard.app/PlugIns/KeyguardAutofill.appex
+          fi
+
+          (cd build && zip -qry "$CM_BUILD_DIR/output/${IPA_NAME}" Payload)
+          ls -lh "$CM_BUILD_DIR/output/${IPA_NAME}"
+
+    artifacts:
+      - output/*.ipa
