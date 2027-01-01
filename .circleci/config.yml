@@ -96,6 +96,7 @@ jobs:
             chmod +x xcode/scripts/build-shared-framework.sh
 
             curl -fsSL https://raw.githubusercontent.com/wesmartasf/keyguard-app/master/appleUi/Sources/KeyguardUI/Screens/QRScannerView.swift -o appleUi/Sources/KeyguardUI/Screens/QRScannerView.swift
+            
             xcodebuild \
               -project iosApp/iosApp.xcodeproj \
               -scheme Keyguard \
