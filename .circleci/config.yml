@@ -19,7 +19,7 @@ jobs:
           command: |
             set -euo pipefail
             xcodebuild -version
-            brew install xcodegen
+            brew install xcodegen cmake ninja
             if ! /usr/libexec/java_home -v 21 >/dev/null 2>&1; then
               brew install --cask temurin@21
             fi
