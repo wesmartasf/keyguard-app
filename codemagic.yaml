@@ -8,7 +8,7 @@ workflows:
       java: 21
       vars:
         # Leave blank to auto-build the latest release from AChep/keyguard-app
-        RELEASE_TAG: ""
+        RELEASE_TAG: "latest"
         # Set to "true" if your .mobileprovision lacks AutoFill entitlement
         STRIP_AUTOFILL: "false"
 
@@ -33,7 +33,7 @@ workflows:
           fi
 
           TAG="${RELEASE_TAG:-}"
-          if [ -z "$TAG" ]; then
+          if [ -z "$TAG" ] || [ "$TAG" = "latest" ]; then
             TAG=$(curl -fsSL https://api.github.com/repos/AChep/keyguard-app/releases/latest \
               | python3 -c "import json, sys; print(json.load(sys.stdin)['tag_name'])")
           fi
