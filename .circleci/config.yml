@@ -1,0 +1,165 @@
+version: 2.1
+
+parameters:
+  release_tag:
+    type: string
+    default: "latest"
+  strip_autofill:
+    type: boolean
+    default: false
+
+jobs:
+  build-ios-unsigned-ipa:
+    macos:
+      xcode: "27.2.0" # Check CircleCI's Xcode images page if you need a slightly different minor version (e.g. "27.1.0" or "26.6.0")
+    resource_class: m4pro.medium
+    steps:
+      - run:
+          name: Install JDK 21, XcodeGen & Rust
+          command: |
+            set -euo pipefail
+            xcodebuild -version
+            brew install xcodegen
+            if ! /usr/libexec/java_home -v 21 >/dev/null 2>&1; then
+              brew install --cask temurin@21
+            fi
+            if ! command -v rustup >/dev/null 2>&1; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            fi
+            echo 'export JAVA_HOME=$(/usr/libexec/java_home -v 21)' >> "$BASH_ENV"
+            echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> "$BASH_ENV"
+
+      - run:
+          name: Resolve latest upstream release & clone
+          command: |
+            set -euo pipefail
+            if [ -z "${APP_GROUP_ID:-}" ]; then
+              echo "ERROR: Set APP_GROUP_ID in CircleCI Project Settings -> Environment Variables!" >&2
+              exit 1
+            fi
+
+            TAG="<< pipeline.parameters.release_tag >>"
+            if [ -z "$TAG" ] || [ "$TAG" = "latest" ]; then
+              TAG=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/AChep/keyguard-app/releases/latest | awk -F/ '{print $NF}')
+            fi
+            echo "Resolved tag: $TAG"
+            echo "export TAG='$TAG'" >> "$BASH_ENV"
+            echo "export BUILD_NUM='${TAG#r}'" >> "$BASH_ENV"
+
+            rm -rf ~/upstream
+            git clone --depth 1 --branch "$TAG" --recursive https://github.com/AChep/keyguard-app.git ~/upstream
+
+      - restore_cache:
+          keys:
+            - keyguard-ios-v1-{{ checksum "/Users/distiller/upstream/gradle/libs.versions.toml" }}-{{ checksum "/Users/distiller/upstream/Cargo.lock" }}
+            - keyguard-ios-v1-
+
+      - run:
+          name: Setup Rust iOS target & release config
+          command: |
+            set -euo pipefail
+            cd ~/upstream
+            java -version
+            rustup target add aarch64-apple-ios
+            python3 .github/setup_gradle_properties_release.py "$TAG"
+
+            cat <<EOF > xcode/Signing.local.xcconfig
+            KEYGUARD_DEVELOPMENT_TEAM =
+            KEYGUARD_APP_GROUP_ID = ${APP_GROUP_ID}
+            EOF
+
+      - run:
+          name: Build Release KeyguardShared XCFramework (arm64)
+          no_output_timeout: 45m
+          command: |
+            set -euo pipefail
+            cd ~/upstream
+            ./gradlew --no-daemon \
+              "-Dorg.gradle.jvmargs=-Xmx16384m -XX:+UseG1GC -Dfile.encoding=UTF-8 -XX:+ExitOnOutOfMemoryError" \
+              -Dorg.gradle.parallel=false \
+              -Dorg.gradle.configuration-cache=false \
+              --max-workers=1 \
+              -Pbuildkonfig.flavor=release \
+              :appleApp:licenseeIosArm64 \
+              :appleApp:assembleKeyguardSharedIosArm64ReleaseXCFramework
+
+      - run:
+          name: Generate Xcode project & build unsigned signable arm64 Release IPA
+          no_output_timeout: 20m
+          command: |
+            set -euo pipefail
+            cd ~/upstream
+
+            xcode/scripts/generate-projects.sh
+
+            # Skip Xcode's pre-action Gradle run since KeyguardShared.xcframework was just built above
+            printf '#!/bin/sh\necho "KeyguardShared.xcframework already built"\n' > xcode/scripts/build-shared-framework.sh
+            chmod +x xcode/scripts/build-shared-framework.sh
+
+            # Note: StoreKit is intentionally left untouched so silent startup completes
+            # and the Entitlement token / Link entitlement token fields unlock for web License Keys.
+            xcodebuild \
+              -project iosApp/iosApp.xcodeproj \
+              -scheme Keyguard \
+              -configuration Release \
+              -sdk iphoneos \
+              -arch arm64 \
+              -derivedDataPath build/ios-unsigned \
+              CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              DEVELOPMENT_TEAM="" \
+              build
+
+            VERSION=$(sed -nE 's/.*appVersionName *= *"(.*)".*/\1/p' gradle/libs.versions.toml)
+            IPA_NAME="Keyguard-${VERSION}-ios.ipa"
+
+            rm -rf build/Payload ~/output
+            mkdir -p build/Payload ~/output
+            cp -R build/ios-unsigned/Build/Products/Release-iphoneos/Keyguard.app build/Payload/
+
+            if [ "<< pipeline.parameters.strip_autofill >>" = "true" ]; then
+              rm -rf build/Payload/Keyguard.app/PlugIns/KeyguardAutofill.appex
+            fi
+
+            cat <<EOF > /tmp/keyguard.entitlements
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+              <key>com.apple.security.application-groups</key>
+              <array>
+                <string>${APP_GROUP_ID}</string>
+              </array>
+              <key>com.apple.developer.authentication-services.autofill-credential-provider</key>
+              <true/>
+            </dict>
+            </plist>
+            EOF
+
+            if [ -d build/Payload/Keyguard.app/PlugIns/KeyguardAutofill.appex ]; then
+              codesign --force --sign - --entitlements /tmp/keyguard.entitlements build/Payload/Keyguard.app/PlugIns/KeyguardAutofill.appex
+            fi
+            codesign --force --sign - --entitlements /tmp/keyguard.entitlements build/Payload/Keyguard.app
+
+            (cd build && zip -qry ~/output/"${IPA_NAME}" Payload)
+            ls -lh ~/output/"${IPA_NAME}"
+
+      - save_cache:
+          key: keyguard-ios-v1-{{ checksum "/Users/distiller/upstream/gradle/libs.versions.toml" }}-{{ checksum "/Users/distiller/upstream/Cargo.lock" }}
+          paths:
+            - ~/.gradle/caches
+            - ~/.konan
+            - ~/.cargo/registry
+            - ~/.cargo/git
+            - ~/Library/Caches/org.swift.swiftpm
+
+      - store_artifacts:
+          path: ~/output
+          destination: ipa
+
+workflows:
+  build-keyguard-ios:
+    jobs:
+      - build-ios-unsigned-ipa
