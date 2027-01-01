@@ -3,6 +3,7 @@ import SwiftUI
 import AVFoundation
 import VisionKit
 import UniformTypeIdentifiers
+import PhotosUI
 
 struct QRScannerView: View {
     @Environment(\.dismiss) private var dismiss
@@ -12,7 +13,7 @@ struct QRScannerView: View {
     var dismissOnScan = true
     var guide: VaultScanGuide? = nil
     @State private var selectingImage = false
-    @State private var imageURL: URL?
+    @State private var pickedPhoto: PhotosPickerItem?
     /// Contextual scanners dismiss after reporting their first payload.
     let onScanned: (String) -> Void
 
@@ -29,7 +30,7 @@ struct QRScannerView: View {
                     if onImage != nil {
                         ToolbarItem(placement: .primaryAction) {
                             Button(L10n.scanqrLoadFromImage, systemImage: "photo") { selectingImage = true }
-                                .disabled(imageURL != nil)
+                                .disabled(pickedPhoto != nil)
                         }
                     }
                     ToolbarItem(placement: .cancellationAction) {
@@ -37,19 +38,21 @@ struct QRScannerView: View {
                     }
                 }
         }
-        .fileImporter(isPresented: $selectingImage, allowedContentTypes: [.image]) { result in
-            guard case .success(let url) = result else { return }
-            imageURL = url
-        }
-        .task(id: imageURL) {
-            guard let url = imageURL else { return }
-            let code = await Task.detached(priority: .userInitiated) {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                return PairingQRImageReader.code(in: url)
-            }.value
+        .photosPicker(isPresented: $selectingImage, selection: $pickedPhoto, matching: .images)
+        .task(id: pickedPhoto) {
+            guard let item = pickedPhoto else { return }
+            let data = try? await item.loadTransferable(type: Data.self)
+            var code: String? = nil
+            if let data {
+                code = await Task.detached(priority: .userInitiated) {
+                    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    defer { try? FileManager.default.removeItem(at: tmp) }
+                    guard (try? data.write(to: tmp)) != nil else { return nil }
+                    return PairingQRImageReader.code(in: tmp)
+                }.value
+            }
             guard !Task.isCancelled else { return }
-            imageURL = nil
+            pickedPhoto = nil
             onImage?(code)
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -124,7 +127,7 @@ struct QRScannerView: View {
                 Button(L10n.retry) { self.scannerError = nil }
             }
         } else if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
-            DataScannerRepresentable(isActive: scenePhase == .active && !selectingImage && imageURL == nil) { value in
+            DataScannerRepresentable(isActive: scenePhase == .active && !selectingImage && pickedPhoto == nil) { value in
                 onScanned(value)
                 if dismissOnScan { dismiss() }
             } onFailure: { error in
