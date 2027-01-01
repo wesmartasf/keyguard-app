@@ -63,7 +63,7 @@ jobs:
             rustup target add aarch64-apple-ios
             python3 .github/setup_gradle_properties_release.py "$TAG"
 
-            cat <<EOF > xcode/Signing.local.xcconfig
+            cat \<<EOF > xcode/Signing.local.xcconfig
             KEYGUARD_DEVELOPMENT_TEAM =
             KEYGUARD_APP_GROUP_ID = ${APP_GROUP_ID}
             EOF
@@ -123,7 +123,7 @@ jobs:
               rm -rf build/Payload/Keyguard.app/PlugIns/KeyguardAutofill.appex
             fi
 
-            cat <<EOF > /tmp/keyguard.entitlements
+            cat \<<EOF > /tmp/keyguard.entitlements
             <?xml version="1.0" encoding="UTF-8"?>
             <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
             <plist version="1.0">
