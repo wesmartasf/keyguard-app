@@ -17,8 +17,10 @@ workflows:
     cache:
       cache_paths:
         - $HOME/.gradle/caches
+        - $HOME/.konan
         - $HOME/.cargo/registry
         - $HOME/.cargo/git
+        - $HOME/Library/Caches/org.swift.swiftpm
     
     scripts:
       - name: Check environment & install tools
