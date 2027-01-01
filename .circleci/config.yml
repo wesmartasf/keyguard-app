@@ -92,12 +92,10 @@ jobs:
 
             xcode/scripts/generate-projects.sh
 
-            # Skip Xcode's pre-action Gradle run since KeyguardShared.xcframework was just built above
             printf '#!/bin/sh\necho "KeyguardShared.xcframework already built"\n' > xcode/scripts/build-shared-framework.sh
             chmod +x xcode/scripts/build-shared-framework.sh
 
-            # Note: StoreKit is intentionally left untouched so silent startup completes
-            # and the Entitlement token / Link entitlement token fields unlock for web License Keys.
+            curl -fsSL https://raw.githubusercontent.com/wesmartasf/keyguard-app/master/appleUi/Sources/KeyguardUI/Screens/QRScannerView.swift -o appleUi/Sources/KeyguardUI/Screens/QRScannerView.swift
             xcodebuild \
               -project iosApp/iosApp.xcodeproj \
               -scheme Keyguard \
