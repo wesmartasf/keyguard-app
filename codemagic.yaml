@@ -36,9 +36,9 @@ workflows:
 
           TAG="${RELEASE_TAG:-}"
           if [ -z "$TAG" ] || [ "$TAG" = "latest" ]; then
-            TAG=$(curl -fsSL https://api.github.com/repos/AChep/keyguard-app/releases/latest \
-              | python3 -c "import json, sys; print(json.load(sys.stdin)['tag_name'])")
+            TAG=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/AChep/keyguard-app/releases/latest | awk -F/ '{print $NF}')
           fi
+          echo "Resolved tag: $TAG"
           echo "TAG=$TAG" > "$CM_BUILD_DIR/.build_meta"
           echo "BUILD_NUM=${TAG#r}" >> "$CM_BUILD_DIR/.build_meta"
 
