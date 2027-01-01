@@ -80,4 +80,73 @@ jobs:
       - name: "Build Release KeyguardShared XCFramework (arm64)"
         run: |
           ./gradlew --no-daemon \
-            "-Dorg.gradle.jvmargs=-Xmx12288m -XX:+UseG1GC -Dfile.encoding
+            "-Dorg.gradle.jvmargs=-Xmx12288m -XX:+UseG1GC -Dfile.encoding=UTF-8 -XX:+ExitOnOutOfMemoryError" \
+            -Dorg.gradle.parallel=false \
+            --max-workers=1 \
+            -Pbuildkonfig.flavor=release \
+            :appleApp:licenseeIosArm64 \
+            :appleApp:assembleKeyguardSharedIosArm64ReleaseXCFramework
+
+      - name: "Generate Xcode project & strings"
+        run: |
+          brew install xcodegen
+          xcode/scripts/generate-projects.sh
+
+      - name: "Build unsigned arm64 Release app"
+        run: |
+          printf '#!/bin/sh\necho "KeyguardShared.xcframework already built"\n' > xcode/scripts/build-shared-framework.sh
+          chmod +x xcode/scripts/build-shared-framework.sh
+          python3 -c 'p="appleUi/Sources/KeyguardUI/Billing/StoreKitBillingBridge.swift"; s=open(p).read(); open(p,"w").write(s.replace("func installBillingBridge() {","func installBillingBridge() {\n    return",1))'
+          xcodebuild \
+            -project iosApp/iosApp.xcodeproj \
+            -scheme Keyguard \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build/ios-unsigned \
+            CURRENT_PROJECT_VERSION="${{ steps.resolve.outputs.build_num }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: "Package unsigned IPA"
+        id: package
+        run: |
+          VERSION=$(sed -nE 's/.*appVersionName *= *"(.*)".*/\1/p' gradle/libs.versions.toml)
+          IPA_NAME="Keyguard-${VERSION}-ios.ipa"
+
+          rm -rf build/Payload "build/${IPA_NAME}"
+          mkdir -p build/Payload
+          cp -R build/ios-unsigned/Build/Products/Release-iphoneos/Keyguard.app build/Payload/
+
+          if [ "${{ inputs.strip_autofill }}" = "true" ]; then
+            rm -rf build/Payload/Keyguard.app/PlugIns/KeyguardAutofill.appex
+          fi
+
+          (cd build && zip -qry "${IPA_NAME}" Payload)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "ipa_path=build/${IPA_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: "Publish GitHub Release"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.resolve.outputs.tag }}"
+          TITLE="${{ steps.resolve.outputs.release_name }}"
+          if [ -z "$TITLE" ]; then
+            TITLE="Release v${{ steps.package.outputs.version }}-${{ steps.resolve.outputs.build_num }}"
+          fi
+          IPA="${{ steps.package.outputs.ipa_path }}"
+          UPSTREAM_URL="${{ steps.resolve.outputs.release_url }}"
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" "$IPA" \
+              --repo "${{ github.repository }}" \
+              --title "$TITLE" \
+              --latest \
+              --notes "Unsigned arm64 iOS build of [${TITLE}](${UPSTREAM_URL})."
+          fi
