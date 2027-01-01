@@ -75,7 +75,9 @@ workflows:
           cd "$CM_BUILD_DIR/upstream"
 
           ./gradlew --no-daemon \
-            "-Dorg.gradle.jvmargs=-Xmx16384m -Dfile.encoding=UTF-8 -XX:+ExitOnOutOfMemoryError" \
+            "-Dorg.gradle.jvmargs=-Xmx10240m -XX:+UseG1GC -Dfile.encoding=UTF-8 -XX:+ExitOnOutOfMemoryError" \
+            -Dorg.gradle.parallel=false \
+            -Dorg.gradle.configuration-cache=false \
             --max-workers=1 \
             -Pbuildkonfig.flavor=release \
             :appleApp:licenseeIosArm64 \
