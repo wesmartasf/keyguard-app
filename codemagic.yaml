@@ -92,6 +92,8 @@ workflows:
           
           printf '#!/bin/sh\necho "KeyguardShared.xcframework already built"\n' > xcode/scripts/build-shared-framework.sh
           chmod +x xcode/scripts/build-shared-framework.sh
+          
+          python3 -c 'p="appleUi/Sources/KeyguardUI/Billing/StoreKitBillingBridge.swift"; open(p,"w").write(open(p).read().replace("func installBillingBridge() {","func installBillingBridge() {\n    return",1))'
 
           xcodebuild \
             -project iosApp/iosApp.xcodeproj \
