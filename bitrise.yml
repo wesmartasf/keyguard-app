@@ -155,4 +155,8 @@ workflows:
                 ~/.cargo/git
                 ~/Library/Caches/org.swift.swiftpm
 
-      - deploy-to-bitrise-io@2: {}
+      - deploy-to-bitrise-io@2:
+          inputs:
+            - is_compress: "true"
+            - zip_name: "Keyguard-ios-unsigned"
+            - is_enable_public_page: "false"
